@@ -5,13 +5,8 @@
  */
 package io.debezium.connector.ingres;
 
-import java.sql.SQLException;
-
-import org.junit.jupiter.api.BeforeEach;
-
 import io.debezium.config.Configuration;
 import io.debezium.connector.ingres.util.TestHelper;
-import io.debezium.data.VerifyRecord;
 import io.debezium.junit.Flaky;
 import io.debezium.relational.TableId;
 
@@ -22,14 +17,6 @@ import io.debezium.relational.TableId;
  */
 @Flaky("DBZ-8114")
 public class IngresOfflineDefaultValueIT extends AbstractIngresDefaultValueIT {
-
-    @BeforeEach
-    public void before() throws SQLException {
-        super.before();
-        if (VerifyRecord.isApucurioAvailable()) {
-            skipAvroValidation(); // https://github.com/Apicurio/apicurio-registry/issues/2980
-        }
-    }
 
     @Override
     protected void performSchemaChange(Configuration config, IngresConnection connection, String alterStatement) throws Exception {
