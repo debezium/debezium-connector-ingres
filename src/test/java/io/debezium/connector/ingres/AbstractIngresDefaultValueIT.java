@@ -103,11 +103,6 @@ public abstract class AbstractIngresDefaultValueIT extends AbstractAsyncEngineCo
     @Test
     @FixFor("DBZ-4990")
     public void shouldHandleFloatPointDefaultTypes() throws Exception {
-        // TODO: remove once https://github.com/Apicurio/apicurio-registry/issues/2980 is fixed
-        if (VerifyRecord.isApucurioAvailable()) {
-            skipAvroValidation();
-        }
-
         List<ColumnDefinition> columnDefinitions = Arrays.asList(
                 new ColumnDefinition("val_double", "DOUBLE PRECISION",
                         "3.14", "6.28",
