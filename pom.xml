@@ -37,7 +37,7 @@
         <!-- Debezium parent -->
         <version.debezium>${project.version}</version.debezium>
 
-        <version.ingres.cdc>1.0.3</version.ingres.cdc>
+        <version.ingres.cdc>1.0.5</version.ingres.cdc>
 
         <docker.skip>false</docker.skip>
         <docker.showLogs>true</docker.showLogs>
