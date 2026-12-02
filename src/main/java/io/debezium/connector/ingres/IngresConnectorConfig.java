@@ -152,11 +152,15 @@ public class IngresConnectorConfig extends HistorizedRelationalDatabaseConnector
      */
     public enum SnapshotLockingMode implements EnumeratedValue {
 
-        EXCLUSIVE("exclusive"),
-
+        /**
+         * Holds a SHARED table lock (on a dedicated connection) for the schema snapshot to prevent concurrent modifications.
+         */
         SHARED("shared"),
 
-        CUSTOM("custom");
+        /**
+         * No table locks are taken during the schema snapshot.
+         */
+        NONE("none");
 
         private final String value;
 
@@ -217,8 +221,8 @@ public class IngresConnectorConfig extends HistorizedRelationalDatabaseConnector
 
         /**
          * This mode uses REPEATABLE READ isolation level. This mode will avoid taking any table
-         * locks during the snapshot process, except schema snapshot phase where exclusive table
-         * locks are acquired for a short period.  Since phantom reads can occur, it does not fully
+         * locks during the snapshot process, except schema snapshot phase where shared table
+         * locks are acquired for a short period (see snapshot.locking.mode).  Since phantom reads can occur, it does not fully
          * guarantee consistency.
          */
         REPEATABLE_READ("repeatable_read"),
@@ -304,9 +308,9 @@ public class IngresConnectorConfig extends HistorizedRelationalDatabaseConnector
             .withImportance(Importance.LOW)
             .withDescription("Controls which transaction isolation level is used and how long the connector locks the monitored tables. "
                     + "The default is '" + SnapshotIsolationMode.REPEATABLE_READ.getValue()
-                    + "', which means that repeatable read isolation level is used. In addition, exclusive locks are taken only during schema snapshot. "
+                    + "', which means that repeatable read isolation level is used. In addition, shared table locks are taken only during schema snapshot (see `snapshot.locking.mode`). "
                     + "Using a value of '" + SnapshotIsolationMode.EXCLUSIVE.getValue()
-                    + "' ensures that the connector holds the exclusive lock (and thus prevents any reads and updates) for all monitored tables during the entire snapshot duration. "
+                    + "' ensures that the connector holds the table locks configured by `snapshot.locking.mode` for all monitored tables during the entire snapshot duration. "
                     + "In '" + SnapshotIsolationMode.READ_COMMITTED.getValue()
                     + "' mode no table locks or any *long-lasting* row-level locks are acquired, but connector does not guarantee snapshot consistency."
                     + "In '" + SnapshotIsolationMode.READ_UNCOMMITTED.getValue()
@@ -314,17 +318,16 @@ public class IngresConnectorConfig extends HistorizedRelationalDatabaseConnector
 
     public static final Field SNAPSHOT_LOCKING_MODE = Field.create("snapshot.locking.mode")
             .withDisplayName("Snapshot locking mode")
-            .withEnum(SnapshotLockingMode.class, SnapshotLockingMode.EXCLUSIVE)
+            .withEnum(SnapshotLockingMode.class, SnapshotLockingMode.SHARED)
             .withWidth(Width.SHORT)
             .withImportance(Importance.LOW)
             .withGroup(Field.createGroupEntry(Field.Group.CONNECTOR_SNAPSHOT))
             .withDescription(
-                    "Controls how the connector holds locks on tables while performing the schema snapshot when `snapshot.isolation.mode` is `REPEATABLE_READ` or `EXCLUSIVE`. The 'exclusive' "
-                            + "which means the connector will hold a table lock for exclusive table access for just the initial portion of the snapshot "
-                            + "while the database schemas and other metadata are being read. The remaining work in a snapshot involves selecting all rows from "
-                            + "each table, and this is done using a flashback query that requires no locks. However, in some cases it may be desirable to avoid "
-                            + "locks entirely which can be done by specifying 'none'. This mode is only safe to use if no schema changes are happening while the "
-                            + "snapshot is taken.");
+                    "Controls how the connector holds locks on tables while performing the schema snapshot when `snapshot.isolation.mode` is `REPEATABLE_READ` or `EXCLUSIVE`. "
+                            + "Supported values are 'shared' (the default) and 'none'. With 'shared' the connector holds a shared table lock on every captured table "
+                            + "while the database schemas and other metadata are being read, which prevents schema changes but still allows other sessions to read the tables. "
+                            + "The remaining work in a snapshot involves selecting all rows from each table."
+                            + "'none' avoids locks entirely, and is only safe to use if no schema changes are happening while the snapshot is taken.");
 
     public static final Field CDC_TIMEOUT = Field.create("cdc.timeout")
             .withDisplayName("CDC Engine timeout")
