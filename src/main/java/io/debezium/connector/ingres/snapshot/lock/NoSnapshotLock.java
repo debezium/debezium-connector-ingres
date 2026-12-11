@@ -14,23 +14,23 @@ import io.debezium.connector.ingres.IngresConnector;
 import io.debezium.connector.ingres.IngresConnectorConfig;
 import io.debezium.snapshot.spi.SnapshotLock;
 
+/**
+ * Takes no table locks during the schema snapshot ({@code snapshot.locking.mode=none}).
+ */
 @ConnectorSpecific(connector = IngresConnector.class)
-public class ExclusiveSnapshotLock implements SnapshotLock {
+public class NoSnapshotLock implements SnapshotLock {
 
     @Override
     public String name() {
-        return IngresConnectorConfig.SnapshotLockingMode.EXCLUSIVE.getValue();
+        return IngresConnectorConfig.SnapshotLockingMode.NONE.getValue();
     }
 
     @Override
     public void configure(Map<String, ?> properties) {
-
     }
 
     @Override
     public Optional<String> tableLockingStatement(Duration lockTimeout, String tableId) {
         return Optional.empty();
-        // FIXME implement exclusive locking
-        // return Optional.of(String.format("SET LOCKMODE ON %s WHERE level=table, READLOCK = EXCLUSIVE", tableId));
     }
 }

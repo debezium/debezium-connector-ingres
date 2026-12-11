@@ -8,7 +8,6 @@ package io.debezium.connector.ingres;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.Collection;
 import java.util.List;
@@ -80,53 +79,70 @@ public class IngresSnapshotChangeEventSource extends RelationalSnapshotChangeEve
     protected void lockTablesForSchemaSnapshot(ChangeEventSourceContext sourceContext,
                                                RelationalSnapshotContext<IngresPartition, IngresOffsetContext> snapshotContext)
             throws SQLException, InterruptedException {
-        if (connectorConfig.getSnapshotIsolationMode() == SnapshotIsolationMode.READ_UNCOMMITTED) {
-            jdbcConnection.connection().setTransactionIsolation(Connection.TRANSACTION_READ_UNCOMMITTED);
-            LOGGER.info("Schema locking was disabled in connector configuration");
-        }
-        else if (connectorConfig.getSnapshotIsolationMode() == SnapshotIsolationMode.READ_COMMITTED) {
-            jdbcConnection.connection().setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            LOGGER.info("Schema locking was disabled in connector configuration");
-        }
-        else if (connectorConfig.getSnapshotIsolationMode() == SnapshotIsolationMode.EXCLUSIVE
-                || connectorConfig.getSnapshotIsolationMode() == SnapshotIsolationMode.REPEATABLE_READ) {
+        
+        // Ingres requires starting a fresh transaction before setting the isolation level
+        jdbcConnection.connection().rollback();
+        jdbcConnection.connection().setTransactionIsolation(toJdbcIsolationLevel(connectorConfig.getSnapshotIsolationMode()));
 
-            // FIXME: Do we need this?
-            // jdbcConnection.connection().setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            ((IngresSnapshotContext) snapshotContext).preSchemaSnapshotSavepoint = jdbcConnection.connection().setSavepoint("ingres_schema_snapshot");
-
+        String lockingMode = snapshotterService.getSnapshotLock().name();
+        if (IngresConnectorConfig.SnapshotLockingMode.SHARED.getValue().equalsIgnoreCase(lockingMode)) {
             LOGGER.info("Executing schema locking");
-            // ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY
-            try (Statement statement = jdbcConnection.connection().createStatement()) {
-                for (TableId tableId : snapshotContext.capturedTables) {
-                    if (!sourceContext.isRunning()) {
-                        throw new InterruptedException("Interrupted while locking table " + tableId);
-                    }
-
-                    String fullTableName = String.format("%s.%s", tableId.schema(), tableId.table());
-                    Optional<String> lockingStatement = snapshotterService.getSnapshotLock().tableLockingStatement(
-                            connectorConfig.snapshotLockTimeout(),
-                            fullTableName);
-
-                    if (lockingStatement.isPresent()) {
-                        LOGGER.info("Locking table {}", tableId);
-                        statement.execute(lockingStatement.get());
-                        jdbcConnection.connection().commit();
-                    }
-                }
-            }
+            lockTablesUsingDedicatedSharedConnection(sourceContext, snapshotContext);
         }
         else {
-            throw new IllegalStateException("Unknown locking mode specified.");
+            LOGGER.info("Schema locking was disabled in connector configuration (snapshot.locking.mode={})", lockingMode);
+        }
+    }
+
+    private static int toJdbcIsolationLevel(SnapshotIsolationMode mode) {
+        switch (mode) {
+            case READ_UNCOMMITTED:
+                return Connection.TRANSACTION_READ_UNCOMMITTED;
+            case READ_COMMITTED:
+                return Connection.TRANSACTION_READ_COMMITTED;
+            case REPEATABLE_READ:
+                return Connection.TRANSACTION_REPEATABLE_READ;
+            default:
+                throw new IllegalStateException("Unknown snapshot isolation mode: " + mode);
+        }
+    }
+
+    /**
+     * SHARED-mode locking uses a dedicated connection whose only job is holding the lock. Ingres only allows
+     * {@code SET LOCKMODE} to set LEVEL/READLOCK as the very first statement of a transaction
+     */
+    private void lockTablesUsingDedicatedSharedConnection(ChangeEventSourceContext sourceContext,
+                                                          RelationalSnapshotContext<IngresPartition, IngresOffsetContext> snapshotContext)
+            throws SQLException, InterruptedException {
+        IngresConnection lockConnection = new IngresConnection(jdbcConnection.config());
+        ((IngresSnapshotContext) snapshotContext).dedicatedLockConnection = lockConnection;
+
+        lockConnection.connection().setAutoCommit(false);
+        // Ingres only keeps the locks when we are at REPEATABLE_READ or higher isolation level.
+        lockConnection.connection().setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+        lockConnection.executeWithoutCommitting("SET LOCKMODE SESSION WHERE LEVEL = TABLE, READLOCK = SHARED");
+
+        try (Statement statement = lockConnection.connection().createStatement()) {
+            for (TableId tableId : snapshotContext.capturedTables) {
+                if (!sourceContext.isRunning()) {
+                    throw new InterruptedException("Interrupted while locking table " + tableId);
+                }
+
+                LOGGER.info("Locking table {}", tableId);
+                String fullTableName = String.format("%s.%s", tableId.schema(), tableId.table());
+                // Grab a shared lock on the table by selecting the first row
+                statement.execute("SELECT FIRST 1 * FROM " + fullTableName);
+            }
         }
     }
 
     @Override
     protected void releaseSchemaSnapshotLocks(RelationalSnapshotContext<IngresPartition, IngresOffsetContext> snapshotContext) throws SQLException {
-        // Exclusive mode: locks should be kept until the end of transaction.
-        // read_uncommitted mode; read_committed mode: no locks have been acquired.
-        if (connectorConfig.getSnapshotIsolationMode() == SnapshotIsolationMode.REPEATABLE_READ) {
-            jdbcConnection.connection().rollback(((IngresSnapshotContext) snapshotContext).preSchemaSnapshotSavepoint);
+        IngresSnapshotContext ctx = (IngresSnapshotContext) snapshotContext;
+        if (ctx.dedicatedLockConnection != null) {
+            ctx.dedicatedLockConnection.rollback();
+            ctx.dedicatedLockConnection.close();
+            ctx.dedicatedLockConnection = null;
             LOGGER.info("Schema locks released.");
         }
     }
@@ -245,8 +261,22 @@ public class IngresSnapshotChangeEventSource extends RelationalSnapshotChangeEve
     }
 
     private void close(SnapshotContext<IngresPartition, IngresOffsetContext> snapshotContext) {
+        IngresSnapshotContext ctx = (IngresSnapshotContext) snapshotContext;
+        if (ctx.dedicatedLockConnection != null) {
+            // Since locks are held throughout the snapshot, we ensure those locks are released here.
+            try {
+                ctx.dedicatedLockConnection.rollback();
+                ctx.dedicatedLockConnection.close();
+            }
+            catch (SQLException e) {
+                throw new RuntimeException("Failed to close dedicated lock connection.", e);
+            }
+            finally {
+                ctx.dedicatedLockConnection = null;
+            }
+        }
         try {
-            jdbcConnection.connection().setTransactionIsolation(((IngresSnapshotContext) snapshotContext).isolationLevelBeforeStart);
+            jdbcConnection.connection().setTransactionIsolation(ctx.isolationLevelBeforeStart);
         }
         catch (SQLException e) {
             throw new RuntimeException("Failed to set transaction isolation level.", e);
@@ -272,7 +302,13 @@ public class IngresSnapshotChangeEventSource extends RelationalSnapshotChangeEve
     private static class IngresSnapshotContext extends RelationalSnapshotContext<IngresPartition, IngresOffsetContext> {
 
         private int isolationLevelBeforeStart;
-        private Savepoint preSchemaSnapshotSavepoint;
+
+        /**
+         * Set only for SHARED-mode locking (see {@link #lockTablesUsingDedicatedSharedConnection}); null
+         * otherwise. Closed in {@link #releaseSchemaSnapshotLocks}, or in {@link #close} if the snapshot
+         * ended before that point.
+         */
+        private IngresConnection dedicatedLockConnection;
 
         IngresSnapshotContext(IngresPartition partition, String catalogName, boolean onDemand) {
             super(partition, catalogName, onDemand);
