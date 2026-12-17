@@ -1,2 +1,2 @@
 io.debezium.connector.ingres.snapshot.lock.ShareSnapshotLock
-io.debezium.connector.ingres.snapshot.lock.ExclusiveSnapshotLock
+io.debezium.connector.ingres.snapshot.lock.NoSnapshotLock

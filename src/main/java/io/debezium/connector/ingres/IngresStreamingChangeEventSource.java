@@ -135,6 +135,15 @@ public class IngresStreamingChangeEventSource implements StreamingChangeEventSou
             }
         });
 
+        // The data connection is not in autocommit mode, so the catalog reads above leave a transaction open that
+        // keeps read locks on the system catalogs (iitables, iicolumns, ...) for as long as streaming runs.
+        try {
+            dbConnection.rollback();
+        }
+        catch (SQLException e) {
+            LOGGER.warn("Failed to end the transaction after reading schema metadata; catalog locks may be held", e);
+        }
+
         TxLogPosition lastPosition = offsetContext.getChangePosition();
 
         HeaderRecord lastBeginRecord = lastPosition.getBeginRecord();

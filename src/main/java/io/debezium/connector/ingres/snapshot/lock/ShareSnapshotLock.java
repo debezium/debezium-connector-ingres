@@ -29,7 +29,6 @@ public class ShareSnapshotLock implements SnapshotLock {
 
     @Override
     public Optional<String> tableLockingStatement(Duration lockTimeout, String tableId) {
-
-        return Optional.of(String.format("SET LOCKMODE %s IN SHARE MODE", tableId));
+        return Optional.of(String.format("SET LOCKMODE ON %s WHERE LEVEL = TABLE, READLOCK = SHARED", tableId));
     }
 }
